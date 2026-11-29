@@ -28,6 +28,10 @@ internal class LanDiscoveryOperation {
     @Volatile
     private var activeSocket: DatagramSocket? = null
 
+    @Volatile
+    var scanSummary: String = ""
+        private set
+
     fun cancel() {
         cancelled.set(true)
         activeSocket?.close()
@@ -37,7 +41,9 @@ internal class LanDiscoveryOperation {
 
     fun scan(selfId: String, wantedRole: String, timeoutMs: Long = DEFAULT_SCAN_TIMEOUT_MS): List<LanPeer> {
         if (cancelled.get()) return emptyList()
-        val targets = discoveryTargets()
+        val plan = discoveryPlan()
+        scanSummary = plan.summary
+        val targets = plan.targets
         if (targets.isEmpty()) return emptyList()
 
         val socket = DatagramSocket(null as SocketAddress?)
@@ -92,14 +98,15 @@ internal class LanDiscoveryOperation {
         }
     }
 
-    private fun discoveryTargets(): List<InetSocketAddress> {
+    private fun discoveryPlan(): LanScanPlan {
         val ownAddresses = linkedSetOf<String>()
         val hostTargets = linkedSetOf<String>()
         val broadcastTargets = linkedSetOf(DEFAULT_BROADCAST)
+        val interfaceNotes = mutableListOf<String>()
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }.getOrDefault(emptyList())
 
         interfaces.forEach { networkInterface ->
-            if (cancelled.get()) return emptyList()
+            if (cancelled.get()) return LanScanPlan(emptyList(), "Scan cancelled.")
             val usable = runCatching { networkInterface.isUp && !networkInterface.isLoopback }.getOrDefault(false)
             if (!usable) return@forEach
             networkInterface.interfaceAddresses.forEach { interfaceAddress ->
@@ -116,17 +123,30 @@ internal class LanDiscoveryOperation {
                 val network = host and mask
                 val narrowedBroadcast = network or (IPV4_MASK xor mask)
                 broadcastTargets += longToIpv4(narrowedBroadcast)
-                ipv4HostsForScan(ip, prefix).forEach(hostTargets::add)
+                val hosts = ipv4HostsForScan(ip, prefix)
+                hostTargets.addAll(hosts)
+                interfaceNotes += "${networkInterface.name}: $ip/$prefix → ${longToIpv4(network)}/$effectivePrefix (${hosts.size} unicast targets)"
             }
         }
 
         val targets = (broadcastTargets + hostTargets.filterNot(ownAddresses::contains))
             .distinct()
             .sorted()
-            .take(MAX_SCAN_TARGETS)
-        return targets.mapNotNull { host ->
+        val cappedTargets = targets.take(MAX_SCAN_TARGETS)
+        val addresses = cappedTargets.mapNotNull { host ->
             runCatching { InetSocketAddress(InetAddress.getByName(host), DISCOVERY_PORT) }.getOrNull()
         }
+        val summary = buildString {
+            if (interfaceNotes.isEmpty()) {
+                append("No usable IPv4 subnet found; only limited broadcast was attempted.")
+            } else {
+                append(interfaceNotes.distinct().sorted().joinToString("\n"))
+            }
+            append("\nTotal UDP targets: ").append(addresses.size)
+            if (targets.size > MAX_SCAN_TARGETS) append(" (capped from ").append(targets.size).append(')')
+            append("; UDP port ").append(DISCOVERY_PORT).append(". Android selects routes per destination; ZeroTier reachability depends on device routes and firewall.")
+        }
+        return LanScanPlan(addresses, summary)
     }
 
     private companion object {
@@ -140,6 +160,21 @@ internal class LanDiscoveryOperation {
         const val DEFAULT_SCAN_TIMEOUT_MS = 3_500L
         const val MAX_SCAN_TIMEOUT_MS = 8_000L
     }
+}
+
+internal data class LanScanPlan(val targets: List<InetSocketAddress>, val summary: String)
+
+/** Parses the same IPv4 address[:port] form accepted by the Windows client. */
+internal fun parseManualRelayAddress(input: String): String? {
+    val value = input.trim()
+    if (value.isEmpty()) return null
+    val match = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$").matchEntire(value)
+        ?: throw IllegalArgumentException("Enter an IPv4 address, optionally followed by :port (for example 192.168.1.5:29009).")
+    val ip = match.groupValues[1]
+    if (ipv4Octets(ip) == null) throw IllegalArgumentException("Enter a valid IPv4 address.")
+    val port = match.groupValues[2].takeIf(String::isNotEmpty)?.toIntOrNull() ?: 29009
+    if (port !in 1..65_535) throw IllegalArgumentException("Port must be between 1 and 65535.")
+    return "$ip:$port"
 }
 
 internal fun parseLanPeerReply(

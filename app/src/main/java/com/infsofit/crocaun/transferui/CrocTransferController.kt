@@ -36,9 +36,15 @@ internal data class RelayServerCheck(
     val error: String?,
 )
 
+internal data class LanDiscoveryResult(
+    val peers: List<LanPeer>,
+    val scanSummary: String,
+)
+
 internal data class ReceiveBatch(
     val items: List<TransferItem>,
     val warnings: List<String> = emptyList(),
+    val text: String? = null,
 )
 
 internal data class ReceiveSaveResult(
@@ -83,11 +89,14 @@ internal class CrocTransferController(context: Context) : Closeable {
         }
     }
 
-    fun discoverLanPeers(wantedRole: String, onComplete: (Result<List<LanPeer>>) -> Unit): LanDiscoveryOperation {
+    fun discoverLanPeers(wantedRole: String, onComplete: (Result<LanDiscoveryResult>) -> Unit): LanDiscoveryOperation {
         val operation = LanDiscoveryOperation()
         activeDiscoveries.add(operation)
         networkWorker.execute {
-            val result = runCatching { operation.scan(discoveryId, wantedRole) }
+            val result = runCatching {
+                val peers = operation.scan(discoveryId, wantedRole)
+                LanDiscoveryResult(peers, operation.scanSummary)
+            }
             activeDiscoveries.remove(operation)
             if (!operation.isCancelled()) {
                 mainHandler.post {
@@ -123,15 +132,26 @@ internal class CrocTransferController(context: Context) : Closeable {
     fun send(
         items: List<TransferItem>,
         password: String,
+        text: String = "",
         relayAddress: String = "",
         onStatus: (String) -> Unit,
         onComplete: (Result<Unit>) -> Unit,
     ) {
         worker.execute {
+            var textStagingDirectory: File? = null
+            var textSidecar: File? = null
             val result = try {
-                require(items.isNotEmpty()) { "Select at least one file." }
+                require(items.isNotEmpty() || text.isNotBlank()) { "Enter text or select at least one file." }
+                if (text.isNotBlank()) {
+                    require(items.none { it.displayName.equals(CROCAU_TEXT_FILE, ignoreCase = true) }) {
+                        "Rename the selected $CROCAU_TEXT_FILE file before sending text; that name is reserved for the Windows-compatible text payload."
+                    }
+                    textStagingDirectory = if (items.isEmpty()) newStagingDirectory("send") else items.first().stagingDirectory
+                    textSidecar = writeCrocTextSidecar(textStagingDirectory, text)
+                }
                 val pathsJson = JSONArray().apply {
                     items.forEach { put(it.file.absolutePath) }
+                    textSidecar?.let { put(it.absolutePath) }
                 }.toString()
                 val session = Transfer.newTransferSession("send", password, pathsJson, "", relayAddress, "")
                 runSession(session, onStatus) { session.run() }
@@ -139,6 +159,11 @@ internal class CrocTransferController(context: Context) : Closeable {
                 Result.success(Unit)
             } catch (error: Exception) {
                 Result.failure(error)
+            } finally {
+                textSidecar?.delete()
+                textStagingDirectory?.let { directory ->
+                    if (items.none { it.stagingDirectory == directory }) deleteStagingDirectory(directory)
+                }
             }
             mainHandler.post { onComplete(result) }
         }
@@ -176,7 +201,6 @@ internal class CrocTransferController(context: Context) : Closeable {
                         TransferItem(file, file.name, relative, stagingDirectory)
                     }
                     .toList()
-                if (items.isEmpty()) throw IOException("The transfer completed without a file.")
                 val receivedItems = items.toMutableList()
                 val warnings = mutableListOf<String>()
                 if (unpackZipArchives) {
@@ -194,7 +218,21 @@ internal class CrocTransferController(context: Context) : Closeable {
                             .onFailure { error -> warnings += "${archive.displayName}: ${error.message.orEmpty()}" }
                     }
                 }
-                Result.success(ReceiveBatch(receivedItems, warnings))
+                val textExtraction = extractCrocTextSidecar(receivedItems)
+                val receivedText = textExtraction?.text
+                if (textExtraction?.oversized == true) {
+                    warnings += appContext.getString(com.infsofit.crocaun.R.string.transfer_text_payload_too_large)
+                }
+                if (receivedItems.isEmpty() && receivedText.isNullOrBlank()) {
+                    val message = if (textExtraction?.oversized == true) {
+                        appContext.getString(com.infsofit.crocaun.R.string.transfer_text_payload_too_large)
+                    } else {
+                        "The transfer completed without a file or text payload."
+                    }
+                    throw IOException(message)
+                }
+                if (receivedItems.isEmpty() && !receivedText.isNullOrBlank()) deleteStagingDirectory(stagingDirectory)
+                Result.success(ReceiveBatch(receivedItems, warnings, receivedText))
             } catch (error: Exception) {
                 deleteStagingDirectory(stagingDirectory)
                 Result.failure(error)

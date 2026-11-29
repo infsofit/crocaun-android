@@ -68,6 +68,20 @@ class LanDiscoveryAndManualPathTest {
     }
 
     @Test
+    fun `parses manual IPv4 endpoint with Windows default relay port`() {
+        assertEquals("192.168.1.5:29009", parseManualRelayAddress(" 192.168.1.5 "))
+        assertEquals("172.25.4.12:29012", parseManualRelayAddress("172.25.4.12:29012"))
+        assertNull(parseManualRelayAddress("  "))
+    }
+
+    @Test
+    fun `rejects invalid manual IPv4 endpoint and ports`() {
+        assertFailsWithMessage("Enter a valid IPv4 address.") { parseManualRelayAddress("192.168.1.999") }
+        assertFailsWithMessage("Port must be between 1 and 65535.") { parseManualRelayAddress("192.168.1.5:0") }
+        assertFailsWithMessage("Enter an IPv4 address") { parseManualRelayAddress("hostname.local") }
+    }
+
+    @Test
     fun `parses one absolute path per line and removes matching quotes`() {
         val first = File("/storage/emulated/0/Download/hello world.txt").path
         val second = File("/storage/emulated/0/DCIM/photo.jpg").path

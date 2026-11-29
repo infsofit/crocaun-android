@@ -181,7 +181,7 @@ jobs:
           set -euo pipefail
           apk="crocaun-android-${TAG}-preview.apk"
           source_sha="$(git rev-parse HEAD)"
-          notes="Early Android preview aligned to the published Windows release ${TAG}. It includes LAN chat and an experimental single-file Croc Send/Receive UI using Android Storage Access Framework. Croc interoperability has not yet been verified between Windows and Android; background transfer, cancellation, and byte-level progress are not implemented. Internet/Nostr chat is not implemented. This APK is debug-signed and is not a Google Play production release."
+          notes="Android preview aligned to the published Windows release ${TAG}. It includes Croc Send/Receive with SAF/manual file selection, optional Windows-compatible text sidecar capped at 256 KiB (oversized text is discarded while ordinary files are retained), encrypted last-password storage, operation logs, bounded LAN discovery with manual IPv4 relay entry, and password-gated access to saved encrypted LAN-chat history. This preview is experimental until the listed changes are tested on real Android↔Windows devices; ZeroTier routing is device-dependent. Background transfer, cancellation, byte-level progress, and Internet/Nostr chat are not implemented. The APK is debug-signed and is not a Google Play production release."
           if gh release view "$TAG" --repo "$REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$apk" --repo "$REPOSITORY" --clobber
           else
@@ -274,7 +274,7 @@ jobs:
           else
             interop_status="TEST-ONLY PREVIEW: the current Android changes have not yet been verified on real Android↔Windows devices. Please install and test this APK; do not treat it as a verified or production build."
           fi
-          notes="Android-only prerelease ${ANDROID_TAG}, based on stable Windows release v${BASE_WINDOWS_VERSION}. ${interop_status} This tag does not create or modify a Windows release. The APK is debug-signed and is not a Google Play production build."
+          notes="Android-only prerelease ${ANDROID_TAG}, based on stable Windows release v${BASE_WINDOWS_VERSION}. ${interop_status} Includes Croc Send/Receive with optional Windows-compatible text sidecar capped at 256 KiB (oversized text is discarded while ordinary files are retained), encrypted last-password storage, per-session and cumulative logs, bounded LAN interface/subnet diagnostics and manual IPv4 relay entry, and password-gated reopening of saved encrypted LAN-chat history. ZeroTier routing still needs device-level verification. This tag does not create or modify a Windows release. Background service, cancellation, byte-level progress, and Internet/Nostr chat are not implemented. The APK is debug-signed and is not a Google Play production build."
           gh release create "$ANDROID_TAG" "$apk" \
             --repo "$REPOSITORY" \
             --target "$source_sha" \

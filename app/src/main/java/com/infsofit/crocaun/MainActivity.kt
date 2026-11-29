@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.infsofit.crocaun.chat.LanChatClient
 import com.infsofit.crocaun.transferui.CrocTransferController
+import com.infsofit.crocaun.transferui.TransferLogStore
+import com.infsofit.crocaun.transferui.TransferPasswordVault
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +69,8 @@ private fun CrocaunApp() {
         LanChatClient(context) { mainHandler.post { networkRevision++ } }
     }
     val transferController = remember(context) { CrocTransferController(context) }
+    val transferPasswordVault = remember(context) { TransferPasswordVault(context) }
+    val transferLogStore = remember(context) { TransferLogStore(context.filesDir) }
     val transferState = remember(transferController) { CrocTransferUiState() }
     DisposableEffect(chatClient) {
         val start = chatClient.start()
@@ -98,6 +103,11 @@ private fun CrocaunApp() {
                             )
                         },
                         label = { Text(stringResource(destination.labelResource)) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color(0xFF00A83B),
+                            selectedTextColor = Color(0xFF008F32),
+                            indicatorColor = Color(0xFFDDF8E5),
+                        ),
                     )
                 }
             }
@@ -108,10 +118,10 @@ private fun CrocaunApp() {
             color = MaterialTheme.colorScheme.background,
         ) {
             when (currentDestination) {
-                Destination.Send -> CrocSendScreen(transferController, transferState)
-                Destination.Receive -> CrocReceiveScreen(transferController, transferState)
+                Destination.Send -> CrocSendScreen(transferController, transferState, transferPasswordVault, transferLogStore)
+                Destination.Receive -> CrocReceiveScreen(transferController, transferState, transferPasswordVault, transferLogStore)
                 Destination.Chat -> ChatScreen(chatClient, startupError, networkRevision)
-                Destination.History -> ChatHistoryScreen(chatClient, networkRevision)
+                Destination.History -> ChatHistoryScreen(chatClient, networkRevision, transferLogStore)
                 Destination.Settings -> CrocSettingsScreen(transferController, transferState)
             }
         }

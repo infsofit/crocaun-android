@@ -38,13 +38,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.infsofit.crocaun.chat.ChatFile
 import com.infsofit.crocaun.chat.ChatMessage
 import com.infsofit.crocaun.chat.LanChatClient
 import com.infsofit.crocaun.chat.ChatDiscoveryOperation
 import com.infsofit.crocaun.chat.LanChatPeer
+import com.infsofit.crocaun.transferui.TransferLogStore
 import java.text.DateFormat
 import java.util.Date
 
@@ -248,23 +251,63 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
 }
 
 @Composable
-internal fun ChatHistoryScreen(client: LanChatClient, revision: Int) {
-    val rooms = remember(revision) { client.roomLabels() }
+internal fun ChatHistoryScreen(client: LanChatClient, revision: Int, logStore: TransferLogStore) {
+    val savedRooms = remember(revision) { client.savedRoomLabels() }
+    val activeRoomIds = remember(revision) { client.roomLabels().map { it.first }.toSet() }
+    var showingLogs by remember(client) { mutableStateOf(false) }
+    var reopenPassword by remember { mutableStateOf("") }
+    var reopenError by remember { mutableStateOf<String?>(null) }
+    if (showingLogs) {
+        TransferHistoryLogScreen(logStore) { showingLogs = false }
+        return
+    }
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Chat history", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        if (rooms.isEmpty()) {
-            Text("Join a chat room to load its encrypted local history.")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Chat history", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            OutlinedButton(onClick = { showingLogs = true }) { Text(stringResource(R.string.transfer_logs_button)) }
+        }
+        if (savedRooms.isEmpty()) {
+            Text(stringResource(R.string.chat_history_no_saved_rooms))
         } else {
+            if (savedRooms.any { it.first !in activeRoomIds }) {
+                Text(stringResource(R.string.chat_history_password_help), style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(
+                    value = reopenPassword,
+                    onValueChange = { reopenPassword = it; reopenError = null },
+                    label = { Text(stringResource(R.string.chat_history_password_label)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            reopenError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                rooms.forEach { (id, label) ->
+                savedRooms.forEach { (id, label) ->
                     item(key = "room-$id") {
                         Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
-                    items(client.messages(id).takeLast(250), key = { "$id-${it.id}" }) { message ->
-                        ChatHistoryLine(message)
+                    if (id in activeRoomIds) {
+                        val messages = client.messages(id).takeLast(250)
+                        if (messages.isEmpty()) {
+                            item(key = "room-empty-$id") { Text(stringResource(R.string.chat_history_no_messages)) }
+                        } else {
+                            items(messages, key = { "$id-${it.id}" }) { message ->
+                                ChatHistoryLine(message)
+                            }
+                        }
+                    } else {
+                        item(key = "room-locked-$id") {
+                            OutlinedButton(
+                                onClick = {
+                                    val result = client.reopenSavedRoom(id, reopenPassword)
+                                    reopenError = result.exceptionOrNull()?.message
+                                    reopenPassword = ""
+                                },
+                            ) { Text(stringResource(R.string.chat_history_unlock)) }
+                        }
                     }
                 }
             }

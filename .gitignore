@@ -5,6 +5,7 @@ local.properties
 **/build/
 go-core/croc-patched/
 app/libs/crocaun-transfer.aar
+app/libs/crocaun-transfer-sources.jar
 *.iml
 .DS_Store
 

@@ -115,6 +115,14 @@ class LanChatClient(
 
     private val appContext = context.applicationContext
     private val dataDir = File(appContext.filesDir, "chat-lan").apply { mkdirs() }
+    private val roomCatalogFile = File(dataDir, "rooms.json")
+    private val knownRooms = ConcurrentHashMap<String, String>().apply {
+        if (roomCatalogFile.isFile) runCatching {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            val saved: Map<String, String> = gson.fromJson(roomCatalogFile.readText(StandardCharsets.UTF_8), type)
+            putAll(saved.filterKeys { it.matches(Regex("[0-9a-f]{16}")) }.mapValues { (_, label) -> label.take(80) })
+        }
+    }
     private val uid = appContext.getSharedPreferences("crocaun-chat", Context.MODE_PRIVATE)
         .getString("uid", null)?.takeIf { it.isNotBlank() } ?: randomHex(8).also {
             appContext.getSharedPreferences("crocaun-chat", Context.MODE_PRIVATE).edit().putString("uid", it).apply()
@@ -169,14 +177,35 @@ class LanChatClient(
             loadHistory(created)
             created
         }
+        knownRooms[id] = room.label
+        persistRoomCatalog()
         announceRooms()
         post(room, ChatMessage(uid, displayName, System.currentTimeMillis(), "hi"))
         onChanged()
         room.id
     }
 
+    /** Reopens a saved encrypted room only when the entered password derives its exact room ID. */
+    fun reopenSavedRoom(roomId: String, password: String): Result<String> = runCatching {
+        require(password.isNotEmpty()) { "Enter the room password to reopen its history." }
+        require(knownRooms.containsKey(roomId)) { "This saved room is no longer available." }
+        val key = deriveRoomKey(password)
+        require(roomIdForKey(key) == roomId) { "That password does not match the saved room." }
+        rooms.computeIfAbsent(roomId) {
+            val history = File(File(dataDir, "history"), "$roomId.log").apply { parentFile?.mkdirs() }
+            Room(knownRooms[roomId] ?: roomId, roomId, key, history).also(::loadHistory)
+        }
+        announceRooms()
+        onChanged()
+        roomId
+    }
+
     fun roomLabels(): List<Pair<String, String>> = rooms.values
         .map { it.id to it.label }.sortedBy { it.second.lowercase() }
+
+    /** Saved room metadata is not a credential; passwords are never persisted. */
+    fun savedRoomLabels(): List<Pair<String, String>> = knownRooms.entries
+        .map { it.key to it.value }.sortedBy { it.second.lowercase() }
 
     fun messages(roomId: String): List<ChatMessage> = rooms[roomId]?.messages?.toList().orEmpty()
 
@@ -523,6 +552,12 @@ class LanChatClient(
         room.historyFile.writeText(room.messages.joinToString(separator = "\n", postfix = if (room.messages.isEmpty()) "" else "\n") {
             gson.toJson(room.frames[it.id])
         }, StandardCharsets.UTF_8)
+    }
+
+    private fun persistRoomCatalog() {
+        synchronized(knownRooms) {
+            roomCatalogFile.writeText(gson.toJson(knownRooms.toSortedMap()), StandardCharsets.UTF_8)
+        }
     }
 
     private fun serveGet(socket: Socket, output: OutputStream, token: String) {
