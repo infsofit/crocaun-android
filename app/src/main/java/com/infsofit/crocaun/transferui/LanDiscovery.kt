@@ -2,11 +2,14 @@ package com.infsofit.crocaun.transferui
 
 import android.os.SystemClock
 import com.google.gson.JsonParser
+import com.infsofit.crocaun.discovery.DISCOVERY_BROADCAST_SLOT_COUNT
+import com.infsofit.crocaun.discovery.DISCOVERY_PORT_SLOT_STEP
+import com.infsofit.crocaun.discovery.DISCOVERY_UNICAST_SLOT_COUNT
+import com.infsofit.crocaun.discovery.buildSlotDiscoveryPlan
 import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.SocketAddress
@@ -129,24 +132,33 @@ internal class LanDiscoveryOperation {
             }
         }
 
-        val targets = (broadcastTargets + hostTargets.filterNot(ownAddresses::contains))
-            .distinct()
-            .sorted()
-        val cappedTargets = targets.take(MAX_SCAN_TARGETS)
-        val addresses = cappedTargets.mapNotNull { host ->
-            runCatching { InetSocketAddress(InetAddress.getByName(host), DISCOVERY_PORT) }.getOrNull()
-        }
+        val plan = buildSlotDiscoveryPlan(
+            broadcastHosts = broadcastTargets,
+            unicastHosts = hostTargets.filterNot(ownAddresses::contains),
+            basePort = DISCOVERY_PORT,
+            maxHostTargets = MAX_SCAN_TARGETS,
+        )
         val summary = buildString {
             if (interfaceNotes.isEmpty()) {
                 append("No usable IPv4 subnet found; only limited broadcast was attempted.")
             } else {
                 append(interfaceNotes.distinct().sorted().joinToString("\n"))
             }
-            append("\nTotal UDP targets: ").append(addresses.size)
-            if (targets.size > MAX_SCAN_TARGETS) append(" (capped from ").append(targets.size).append(')')
-            append("; UDP port ").append(DISCOVERY_PORT).append(". Android selects routes per destination; ZeroTier reachability depends on device routes and firewall.")
+            append("\nIP targets: ").append(plan.selectedBroadcastHostCount + plan.selectedUnicastHostCount)
+            append("/").append(plan.candidateHostCount)
+            if (plan.omittedHostCount > 0) append(" (capped; ").append(plan.omittedHostCount).append(" omitted)")
+            append("; UDP probes: ").append(plan.targets.size)
+            append("; broadcast slots: ").append(DISCOVERY_BROADCAST_SLOT_COUNT)
+            append(" (").append((0 until DISCOVERY_BROADCAST_SLOT_COUNT).joinToString(", ") { slot ->
+                "${DISCOVERY_PORT + slot * DISCOVERY_PORT_SLOT_STEP}"
+            }).append(')')
+            append("; unicast slots: ").append(DISCOVERY_UNICAST_SLOT_COUNT)
+            append(" (").append((0 until DISCOVERY_UNICAST_SLOT_COUNT).joinToString(", ") { slot ->
+                "${DISCOVERY_PORT + slot * DISCOVERY_PORT_SLOT_STEP}"
+            }).append(')')
+            append(". Android selects routes per destination; ZeroTier reachability depends on device routes and firewall.")
         }
-        return LanScanPlan(addresses, summary)
+        return LanScanPlan(plan.targets, summary)
     }
 
     private companion object {

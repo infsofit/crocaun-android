@@ -1,10 +1,10 @@
 package com.infsofit.crocaun.chat
 
 import com.google.gson.JsonParser
+import com.infsofit.crocaun.discovery.buildSlotDiscoveryPlan
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.SocketAddress
@@ -165,15 +165,13 @@ class ChatDiscoveryOperation {
             }
         }
 
-        // Reserve target slots for broadcast addresses before adding potentially numerous unicast hosts.
-        val boundedAddresses = (broadcastTargets.toList() + hostTargets.filterNot(ownAddresses::contains))
-            .distinct()
-            .take(MAX_SCAN_TARGETS)
-        return boundedAddresses.mapNotNull { ip ->
-            runCatching {
-                InetSocketAddress(InetAddress.getByName(ip), DISCOVERY_PORT)
-            }.getOrNull()
-        }
+        // Preserve the Windows v1.12 slot schedule and reserve IP-target capacity for broadcasts.
+        return buildSlotDiscoveryPlan(
+            broadcastHosts = broadcastTargets,
+            unicastHosts = hostTargets.filterNot(ownAddresses::contains),
+            basePort = DISCOVERY_PORT,
+            maxHostTargets = MAX_SCAN_TARGETS,
+        ).targets
     }
 
     private companion object {

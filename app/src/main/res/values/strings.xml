@@ -68,10 +68,10 @@
     <string name="transfer_find_waiting_senders_help">Search for a Windows Crocaun sender waiting for a receiver on the local network.</string>
     <string name="transfer_find_devices">Find devices on this network</string>
     <string name="transfer_discovery_scanning_button">Searching…</string>
-    <string name="transfer_discovery_scanning">Searching the local IPv4 network (UDP 29008)…</string>
+    <string name="transfer_discovery_scanning">Searching local IPv4 networks using Windows Croc UDP port slots…</string>
     <string name="transfer_discovery_results">Devices found: %1$d</string>
     <string name="transfer_discovery_scan_scope">Interfaces and IPv4 ranges checked:\n%1$s</string>
-    <string name="transfer_discovery_routing_note">The scan is bounded to each active IPv4 subnet (networks wider than /22 are narrowed to a local /24), plus broadcast; it never sweeps all 172.* addresses. Android routes each destination according to the device routing table. A ZeroTier address can be entered manually if discovery is blocked by VPN, routing, or firewall rules.</string>
+    <string name="transfer_discovery_routing_note">The scan is bounded to each active IPv4 subnet (networks wider than /22 are narrowed to a local /24); it never sweeps all 172.* addresses. It checks all 10 Windows v1.12 port slots on broadcast and the first 4 slots on each unicast IP. Android routes each destination according to the device routing table. A ZeroTier address can be entered manually if discovery is blocked by VPN, routing, or firewall rules.</string>
     <string name="transfer_manual_lan_address">Manual local relay address</string>
     <string name="transfer_manual_lan_address_example">192.168.1.5 or 192.168.1.5:29009</string>
     <string name="transfer_use_manual_lan_address">Use this local address</string>

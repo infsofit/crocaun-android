@@ -68,10 +68,10 @@
     <string name="transfer_find_waiting_senders_help">Ищет Windows Crocaun, который ожидает получателя в локальной сети.</string>
     <string name="transfer_find_devices">Найти устройства в сети</string>
     <string name="transfer_discovery_scanning_button">Поиск…</string>
-    <string name="transfer_discovery_scanning">Ищем в локальной IPv4-сети (UDP 29008)…</string>
+    <string name="transfer_discovery_scanning">Ищем в локальных IPv4-сетях по UDP-слотам Windows Croc…</string>
     <string name="transfer_discovery_results">Найдено устройств: %1$d</string>
     <string name="transfer_discovery_scan_scope">Проверенные интерфейсы и диапазоны IPv4:\n%1$s</string>
-    <string name="transfer_discovery_routing_note">Поиск ограничен каждой активной IPv4-подсетью (сети шире /22 сужаются до локальной /24) и широковещательной рассылкой; весь диапазон 172.* не сканируется. Android выбирает маршрут по таблице маршрутизации устройства. Если обнаружение блокируется VPN, маршрутизацией или брандмауэром, IP ZeroTier можно ввести вручную.</string>
+    <string name="transfer_discovery_routing_note">Поиск ограничен активными IPv4-подсетями (сети шире /22 сужаются до локальной /24); весь диапазон 172.* не сканируется. На broadcast проверяются все 10 портовых слотов Windows v1.12, а на каждом unicast IP — первые 4. Android выбирает маршрут по таблице маршрутизации устройства. Если обнаружение блокируется VPN, маршрутизацией или брандмауэром, IP ZeroTier можно ввести вручную.</string>
     <string name="transfer_manual_lan_address">Адрес локального relay вручную</string>
     <string name="transfer_manual_lan_address_example">192.168.1.5 или 192.168.1.5:29009</string>
     <string name="transfer_use_manual_lan_address">Использовать этот локальный адрес</string>
