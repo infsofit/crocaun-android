@@ -13,12 +13,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.infsofit.crocaun.chat.ChatFile
 import com.infsofit.crocaun.chat.ChatMessage
@@ -55,12 +60,18 @@ import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: Int) {
+    val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var selectedRoomId by remember(client) { mutableStateOf<String?>(null) }
     var roomLabel by remember { mutableStateOf("Room") }
     var roomPassword by remember { mutableStateOf("") }
+    var showRoomPassword by remember(client) { mutableStateOf(false) }
     var peerAddress by remember { mutableStateOf("") }
     var showInternetChat by remember { mutableStateOf(false) }
+    var showDeviceTools by remember(client) { mutableStateOf(false) }
+    var showJoinRoom by remember(client) { mutableStateOf(true) }
+    var sendInProgress by remember(client) { mutableStateOf(false) }
+    var sendStatus by remember(client) { mutableStateOf<String?>(null) }
     var discoveryBusy by remember(client) { mutableStateOf(false) }
     var discoveryStatus by remember(client) { mutableStateOf<String?>(null) }
     var discoveredPeers by remember(client) { mutableStateOf<List<LanChatPeer>>(emptyList()) }
@@ -83,7 +94,10 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
         if (uri != null && file != null) {
             Thread {
                 val result = client.downloadFile(file, uri)
-                mainHandler.post { error = result.exceptionOrNull()?.message ?: "File saved." }
+                mainHandler.post {
+                    result.onSuccess { sendStatus = context.getString(R.string.chat_file_saved); error = null }
+                        .onFailure { error = it.message }
+                }
             }.start()
         }
         pendingDownload = null
@@ -93,20 +107,38 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
         if (uri != null && roomId != null) {
             Thread {
                 val result = client.sendFile(roomId, uri)
-                mainHandler.post { error = result.exceptionOrNull()?.message ?: "File offer sent." }
+                mainHandler.post {
+                    result.onSuccess { sendStatus = context.getString(R.string.chat_file_offer_sent); error = null }
+                        .onFailure { error = it.message }
+                }
             }.start()
         }
     }
 
     val rooms = remember(revision) { client.roomLabels() }
+    val onlinePeers = remember(client, revision) { client.onlinePeers() }
     LaunchedEffect(revision, rooms) {
         if (selectedRoomId == null && rooms.isNotEmpty()) selectedRoomId = rooms.first().first
     }
     val selected = selectedRoomId?.let { id -> rooms.firstOrNull { it.first == id } }
+    fun connectToPeer(address: String, label: String) {
+        error = null
+        sendStatus = context.getString(R.string.chat_connecting, label)
+        client.connect(address) { result ->
+            mainHandler.post {
+                result.onSuccess { peerName ->
+                    sendStatus = context.getString(R.string.chat_connected, peerName)
+                }.onFailure { failure ->
+                    sendStatus = null
+                    error = context.getString(R.string.chat_connect_failed, address, failure.message.orEmpty())
+                }
+            }
+        }
+    }
     fun startChatDiscovery() {
         val generation = discoveryGeneration.incrementAndGet()
         discoveredPeers = emptyList()
-        discoveryStatus = "Searching this LAN using UDP 29015…"
+        discoveryStatus = context.getString(R.string.chat_searching)
         discoveryBusy = true
         discoveryOperation?.cancel()
         val operation = client.discoverChatPeers { result ->
@@ -116,9 +148,9 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
                 discoveryOperation = null
                 result.onSuccess { peers ->
                     discoveredPeers = peers
-                    discoveryStatus = "Chat devices found: ${peers.size}"
+                    discoveryStatus = context.getString(R.string.chat_found_devices, peers.size)
                 }.onFailure { error ->
-                    discoveryStatus = "Device search failed: ${error.message.orEmpty()}"
+                    discoveryStatus = context.getString(R.string.chat_search_failed, error.message.orEmpty())
                 }
             }
         }
@@ -128,114 +160,151 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
     val messages = remember(revision, selectedRoomId) { selectedRoomId?.let(client::messages).orEmpty() }
 
     if (showInternetChat) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Internet chat", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(stringResource(R.string.chat_internet_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { showInternetChat = false }) { Text("LAN chat") }
-                OutlinedButton(onClick = { }) { Text("Internet chat · not implemented") }
+                OutlinedButton(onClick = { showInternetChat = false }) { Text(stringResource(R.string.chat_tab_lan)) }
+                OutlinedButton(onClick = { }) { Text(stringResource(R.string.chat_tab_internet_unavailable)) }
             }
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Internet chat is separate from LAN chat and is not implemented yet.", fontWeight = FontWeight.SemiBold)
-                    Text("The Windows Internet/Nostr chat protocol and its compatible networking are still pending. This view does not connect or send messages.")
-                    Text("Proxy settings are also deferred until proxy routing is implemented end to end.", style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.chat_internet_not_implemented), fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.chat_proxy_not_implemented), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
         return
     }
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("LAN chat", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.chat_lan_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { showInternetChat = false }) { Text("LAN chat · selected") }
+            OutlinedButton(onClick = { showInternetChat = false }) { Text(stringResource(R.string.chat_tab_lan)) }
             OutlinedButton(onClick = {
                 discoveryGeneration.incrementAndGet()
                 discoveryOperation?.cancel()
                 discoveryOperation = null
                 discoveryBusy = false
                 showInternetChat = true
-            }) { Text("Internet chat") }
+            }) { Text(stringResource(R.string.chat_tab_internet)) }
         }
-        Text(
-            text = if (startupError != null) "Chat listener unavailable: $startupError" else "${client.peerCount()} connected · TCP 29014",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = peerAddress,
-                onValueChange = { peerAddress = it },
-                label = { Text("Windows IP[:port]") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            Button(onClick = { error = client.connect(peerAddress).exceptionOrNull()?.message ?: "Connecting…" }) {
-                Text("Connect")
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.chat_current_room), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(selected?.second ?: stringResource(R.string.chat_no_room_selected), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                selected?.first?.let { Text("ID $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                Text(stringResource(R.string.chat_connected_count, onlinePeers.size), style = MaterialTheme.typography.bodySmall)
+                if (startupError != null) Text(stringResource(R.string.chat_listener_unavailable, startupError), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                if (onlinePeers.isEmpty()) {
+                    Text(stringResource(R.string.chat_no_connected_devices), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    onlinePeers.take(3).forEach { peer ->
+                        val inRoom = selectedRoomId != null && selectedRoomId in peer.roomIds
+                        Text("${peer.name} · ${peer.address} · ${stringResource(if (inRoom) R.string.chat_peer_in_room else R.string.chat_peer_not_in_room)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (onlinePeers.size > 3) Text(stringResource(R.string.chat_more_connected_devices, onlinePeers.size - 3), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
-        Text(
-            "LAN chat uses TCP 29014. Device search uses UDP 29015 and needs a reachable local network; Internet/Nostr chat is a separate, unfinished feature.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(enabled = !discoveryBusy && startupError == null, onClick = { startChatDiscovery() }) {
-                Text("Find LAN devices")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { showDeviceTools = !showDeviceTools }, modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.chat_connect_section))
             }
-            if (discoveryBusy) {
-                OutlinedButton(onClick = {
-                    discoveryGeneration.incrementAndGet()
-                    discoveryOperation?.cancel()
-                    discoveryOperation = null
-                    discoveryBusy = false
-                    discoveryStatus = "Device search cancelled."
-                }) { Text("Cancel") }
+            OutlinedButton(onClick = { showJoinRoom = !showJoinRoom }, modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.chat_room_section))
             }
         }
-        discoveryStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-        discoveredPeers.forEach { peer ->
-            OutlinedButton(
-                enabled = startupError == null,
-                onClick = {
-                    val address = "${peer.address}:${peer.port}"
-                    peerAddress = address
-                    error = client.connect(address).exceptionOrNull()?.message ?: "Connecting to ${peer.address}…"
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("${peer.id} — ${peer.address}:${peer.port}")
+        if (showDeviceTools) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = peerAddress,
+                            onValueChange = { peerAddress = it },
+                            label = { Text(stringResource(R.string.chat_windows_address)) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(onClick = { connectToPeer(peerAddress, peerAddress) }) {
+                            Text(stringResource(R.string.chat_connect))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = !discoveryBusy, onClick = { startChatDiscovery() }) { Text(stringResource(R.string.chat_find_devices)) }
+                        if (discoveryBusy) {
+                            OutlinedButton(onClick = {
+                                discoveryGeneration.incrementAndGet()
+                                discoveryOperation?.cancel()
+                                discoveryOperation = null
+                                discoveryBusy = false
+                                discoveryStatus = context.getString(R.string.chat_search_cancelled)
+                            }) { Text(stringResource(R.string.chat_cancel_search)) }
+                        }
+                    }
+                    discoveryStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+                    discoveredPeers.forEach { peer ->
+                        OutlinedButton(
+                            onClick = {
+                                val address = "${peer.address}:${peer.port}"
+                                peerAddress = address
+                                connectToPeer(address, peer.address)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("${peer.id} — ${peer.address}:${peer.port}") }
+                    }
+                }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(roomLabel, { roomLabel = it }, label = { Text("Room") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(roomPassword, { roomPassword = it }, label = { Text("Password") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedButton(onClick = {
-                val result = client.addRoom(roomLabel, roomPassword)
-                selectedRoomId = result.getOrNull() ?: selectedRoomId
-                error = result.exceptionOrNull()?.message
-            }) { Text("Join") }
+        if (showJoinRoom) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = roomLabel,
+                        onValueChange = { roomLabel = it },
+                        label = { Text(stringResource(R.string.chat_room_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = roomPassword,
+                        onValueChange = { roomPassword = it },
+                        label = { Text(stringResource(R.string.chat_room_password)) },
+                        singleLine = true,
+                        visualTransformation = if (showRoomPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            val description = stringResource(if (showRoomPassword) R.string.password_hide else R.string.password_show)
+                            IconButton(onClick = { showRoomPassword = !showRoomPassword }) {
+                                Icon(
+                                    imageVector = if (showRoomPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = description,
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(onClick = {
+                        val result = client.addRoom(roomLabel, roomPassword)
+                        result.onSuccess { id ->
+                            selectedRoomId = id
+                            showJoinRoom = false
+                            error = null
+                        }.onFailure { error = it.message }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.chat_join_room)) }
+                }
+            }
         }
         if (rooms.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rooms.forEach { (id, label) ->
                     OutlinedButton(onClick = { selectedRoomId = id }) {
-                        Text(if (id == selectedRoomId) "• $label" else label)
+                        Text(if (id == selectedRoomId) "✓ $label" else label)
                     }
                 }
             }
         }
         HorizontalDivider()
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (messages.isEmpty()) {
-                item { Text("No messages in ${selected?.second ?: "this room"} yet.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item { Text(stringResource(R.string.chat_no_messages, selected?.second ?: stringResource(R.string.chat_no_room_selected)), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             items(messages, key = { it.id }) { message ->
                 ChatMessageCard(message) { file ->
@@ -247,25 +316,44 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it },
-                label = { Text("Message") },
+                onValueChange = { draft = it; sendStatus = null; error = null },
+                label = { Text(stringResource(R.string.chat_message)) },
                 modifier = Modifier.weight(1f),
                 maxLines = 4,
-                enabled = selectedRoomId != null,
+                enabled = selectedRoomId != null && !sendInProgress,
             )
-            IconButton(enabled = selectedRoomId != null, onClick = { pickFile.launch(arrayOf("*/*")) }) {
-                Icon(Icons.Filled.AttachFile, contentDescription = "Attach file")
+            IconButton(enabled = selectedRoomId != null && !sendInProgress, onClick = { pickFile.launch(arrayOf("*/*")) }) {
+                Icon(Icons.Filled.AttachFile, contentDescription = stringResource(R.string.chat_attach_file))
             }
-            IconButton(enabled = selectedRoomId != null && draft.isNotBlank(), onClick = {
+            IconButton(enabled = selectedRoomId != null && draft.isNotBlank() && !sendInProgress, onClick = {
                 val roomId = selectedRoomId ?: return@IconButton
-                val result = client.sendText(roomId, draft)
-                error = result.exceptionOrNull()?.message
-                if (result.isSuccess) draft = ""
+                val text = draft
+                sendInProgress = true
+                sendStatus = context.getString(R.string.chat_sending)
+                error = null
+                client.sendTextAsync(roomId, text) { result ->
+                    mainHandler.post {
+                        sendInProgress = false
+                        result.onSuccess { deliveredTo ->
+                            draft = ""
+                            sendStatus = if (deliveredTo > 0) {
+                                context.getString(R.string.chat_send_delivered, deliveredTo)
+                            } else {
+                                context.getString(R.string.chat_send_local_only)
+                            }
+                        }.onFailure {
+                            sendStatus = null
+                            draft = text
+                            error = it.message
+                        }
+                    }
+                }
             }) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.chat_send_message))
             }
         }
-        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+        sendStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -275,6 +363,7 @@ internal fun ChatHistoryScreen(client: LanChatClient, revision: Int, logStore: T
     val activeRoomIds = remember(revision) { client.roomLabels().map { it.first }.toSet() }
     var showingLogs by remember(client) { mutableStateOf(false) }
     var reopenPassword by remember { mutableStateOf("") }
+    var showReopenPassword by remember { mutableStateOf(false) }
     var reopenError by remember { mutableStateOf<String?>(null) }
     if (showingLogs) {
         TransferHistoryLogScreen(logStore) { showingLogs = false }
@@ -285,7 +374,7 @@ internal fun ChatHistoryScreen(client: LanChatClient, revision: Int, logStore: T
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Chat history", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.nav_history), modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             OutlinedButton(onClick = { showingLogs = true }) { Text(stringResource(R.string.transfer_logs_button)) }
         }
         if (savedRooms.isEmpty()) {
@@ -298,7 +387,16 @@ internal fun ChatHistoryScreen(client: LanChatClient, revision: Int, logStore: T
                     onValueChange = { reopenPassword = it; reopenError = null },
                     label = { Text(stringResource(R.string.chat_history_password_label)) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showReopenPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        val description = stringResource(if (showReopenPassword) R.string.password_hide else R.string.password_show)
+                        IconButton(onClick = { showReopenPassword = !showReopenPassword }) {
+                            Icon(
+                                imageVector = if (showReopenPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = description,
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -360,10 +458,10 @@ private fun ChatMessageCard(message: ChatMessage, onDownload: (ChatFile) -> Unit
                     OutlinedButton(onClick = { onDownload(file) }) {
                         Icon(Icons.Filled.Download, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Save file")
+                        Text(stringResource(R.string.chat_save_file))
                     }
                 } else {
-                    Text("No direct LAN download address is available.", style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.chat_no_download_address), style = MaterialTheme.typography.bodySmall)
                 }
                 if (!message.text.isNullOrBlank()) Text(message.text)
             } else if (message.kind == "msg") {

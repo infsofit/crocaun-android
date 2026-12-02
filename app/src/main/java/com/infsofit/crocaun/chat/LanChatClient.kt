@@ -10,6 +10,7 @@ import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
@@ -42,6 +43,13 @@ data class ChatFile(
     @SerializedName("addrs") val addresses: List<String> = emptyList(),
     @SerializedName("l") val link: String? = null,
     @SerializedName("k") val key: String? = null,
+)
+
+data class LanChatOnlinePeer(
+    val id: String,
+    val name: String,
+    val address: String,
+    val roomIds: Set<String>,
 )
 
 data class ChatMessage(
@@ -109,9 +117,18 @@ class LanChatClient(
         val historyFile: File,
         val messages: MutableList<ChatMessage> = mutableListOf(),
         val frames: LinkedHashMap<String, ChatFrame> = linkedMapOf(),
-    )
+    ) {
+        val lock = Any()
+    }
 
-    private data class Peer(val socket: Socket, val output: OutputStream, val id: String, val rooms: MutableSet<String>)
+    private data class Peer(
+        val socket: Socket,
+        val output: OutputStream,
+        val id: String,
+        @Volatile var name: String,
+        val address: String,
+        val rooms: MutableSet<String>,
+    )
 
     private val appContext = context.applicationContext
     private val dataDir = File(appContext.filesDir, "chat-lan").apply { mkdirs() }
@@ -207,9 +224,15 @@ class LanChatClient(
     fun savedRoomLabels(): List<Pair<String, String>> = knownRooms.entries
         .map { it.key to it.value }.sortedBy { it.second.lowercase() }
 
-    fun messages(roomId: String): List<ChatMessage> = rooms[roomId]?.messages?.toList().orEmpty()
+    fun messages(roomId: String): List<ChatMessage> = rooms[roomId]?.let { room ->
+        synchronized(room.lock) { room.messages.toList() }
+    }.orEmpty()
 
     fun peerCount(): Int = peers.size
+
+    fun onlinePeers(): List<LanChatOnlinePeer> = peers.values.map { peer ->
+        LanChatOnlinePeer(peer.id, peer.name, peer.address, synchronized(peer.rooms) { peer.rooms.toSet() })
+    }.sortedWith(compareBy<LanChatOnlinePeer> { it.name.lowercase() }.thenBy { it.address })
 
     fun discoverChatPeers(onComplete: (Result<List<LanChatPeer>>) -> Unit): ChatDiscoveryOperation {
         val operation = ChatDiscoveryOperation()
@@ -227,32 +250,48 @@ class LanChatClient(
         return operation
     }
 
-    fun connect(address: String): Result<Unit> = runCatching {
-        val raw = address.trim()
-        require(raw.isNotEmpty()) { "Enter an IP address or host name." }
-        val endpoint = if (raw.contains(":")) raw else "$raw:$TCP_PORT"
-        val split = endpoint.lastIndexOf(':')
-        val host = endpoint.substring(0, split).removePrefix("[").removeSuffix("]")
-        val port = endpoint.substring(split + 1).toIntOrNull() ?: TCP_PORT
-        require(port in 1..65535) { "Invalid port." }
-        executor.execute {
-            try {
-                val socket = Socket()
-                socket.connect(java.net.InetSocketAddress(host, port), 5000)
-                serve(socket)
-            } catch (_: Exception) {
-                onChanged()
-            }
+    fun connect(address: String, onComplete: (Result<String>) -> Unit) {
+        val endpoint = runCatching {
+            val raw = address.trim()
+            require(raw.isNotEmpty()) { "Enter an IP address or host name." }
+            val target = if (raw.contains(":")) raw else "$raw:$TCP_PORT"
+            val split = target.lastIndexOf(':')
+            val host = target.substring(0, split).removePrefix("[").removeSuffix("]")
+            val port = target.substring(split + 1).toIntOrNull() ?: TCP_PORT
+            require(port in 1..65535) { "Invalid port." }
+            InetSocketAddress(host, port)
+        }.getOrElse { error ->
+            onComplete(Result.failure(error))
+            return
         }
+        runCatching {
+            executor.execute {
+                val socket = Socket()
+                try {
+                    socket.connect(endpoint, 5000)
+                    serve(socket, onComplete)
+                } catch (error: Exception) {
+                    runCatching { socket.close() }
+                    onComplete(Result.failure(error))
+                    onChanged()
+                }
+            }
+        }.onFailure { error -> onComplete(Result.failure(error)) }
     }
 
-    fun sendText(roomId: String, text: String): Result<Unit> = runCatching {
+    fun sendText(roomId: String, text: String): Result<Int> = runCatching {
         val cleaned = text.trim()
         require(cleaned.isNotEmpty()) { "Message is empty." }
         require(cleaned.codePointCount(0, cleaned.length) <= 8000) { "Message is too long (maximum 8000 characters)." }
         val room = rooms[roomId] ?: error("Select a chat room first.")
-        post(room, ChatMessage(uid, displayName, System.currentTimeMillis(), "msg", text = cleaned))
+        val deliveredTo = post(room, ChatMessage(uid, displayName, System.currentTimeMillis(), "msg", text = cleaned))
         onChanged()
+        deliveredTo
+    }
+
+    fun sendTextAsync(roomId: String, text: String, onComplete: (Result<Int>) -> Unit) {
+        runCatching { executor.execute { onComplete(sendText(roomId, text)) } }
+            .onFailure { error -> onComplete(Result.failure(error)) }
     }
 
     /** Copies SAF content into private staging storage, then announces the Windows-compatible LAN file offer. */
@@ -393,8 +432,14 @@ class LanChatClient(
         }
     }
 
-    private fun serve(socket: Socket) {
+    private fun serve(socket: Socket, onHandshake: ((Result<String>) -> Unit)? = null) {
         var peer: Peer? = null
+        var handshakeResolved = false
+        fun resolveHandshake(result: Result<String>) {
+            if (handshakeResolved) return
+            handshakeResolved = true
+            onHandshake?.invoke(result)
+        }
         try {
             socket.tcpNoDelay = true
             socket.soTimeout = 10_000
@@ -404,35 +449,55 @@ class LanChatClient(
             val first = readLine(input)?.let { gson.fromJson(it, JsonObject::class.java) } ?: return
             val type = first.get("t")?.asString.orEmpty()
             if (type == "get") {
+                if (onHandshake != null) resolveHandshake(Result.failure(IOException("The remote endpoint accepted a file request, not a chat connection.")))
                 serveGet(socket, output, first.get("tok")?.asString.orEmpty())
                 return
             }
-            if (type != "hello") return
+            if (type != "hello") {
+                resolveHandshake(Result.failure(IOException("The remote endpoint did not complete the Crocaun chat handshake.")))
+                return
+            }
             val id = first.get("id")?.asString.orEmpty()
-            if (id.isBlank() || id == nodeId) return
+            if (id.isBlank() || id == nodeId) {
+                resolveHandshake(Result.failure(IOException("The remote endpoint sent an invalid or self connection identity.")))
+                return
+            }
             socket.soTimeout = 0
-            val shared = first.getAsJsonArray("rooms")?.mapNotNull { it.asString }?.toMutableSet() ?: mutableSetOf()
-            peer = Peer(socket, output, id, shared)
+            val shared = ConcurrentHashMap.newKeySet<String>().apply {
+                first.getAsJsonArray("rooms")?.forEach { add(it.asString) }
+            }
+            val remoteAddress = (socket.remoteSocketAddress as? InetSocketAddress)?.address?.hostAddress.orEmpty()
+            val peerName = first.get("n")?.takeIf { it.isJsonPrimitive }?.asString?.take(80)
+                ?.ifBlank { remoteAddress.ifBlank { id } } ?: remoteAddress.ifBlank { id }
+            peer = Peer(socket, output, id, peerName, remoteAddress, shared)
             peers[id]?.socket?.close()
             peers[id] = peer
             syncWith(peer)
             onChanged()
+            resolveHandshake(Result.success(peer.name))
 
             while (!closed) {
                 val line = readLine(input) ?: break
                 val wire = gson.fromJson(line, JsonObject::class.java) ?: continue
                 when (wire.get("t")?.asString) {
-                    "who" -> onChanged()
+                    "who" -> {
+                        wire.get("n")?.takeIf { it.isJsonPrimitive }?.asString?.take(80)?.takeIf { it.isNotBlank() }?.let { peer.name = it }
+                        onChanged()
+                    }
                     "rooms" -> {
-                        peer.rooms.clear()
-                        wire.getAsJsonArray("rooms")?.forEach { peer.rooms.add(it.asString) }
+                        synchronized(peer.rooms) {
+                            peer.rooms.clear()
+                            wire.getAsJsonArray("rooms")?.forEach { peer.rooms.add(it.asString) }
+                        }
                         syncWith(peer)
+                        onChanged()
                     }
                     "have" -> {
                         val room = rooms[wire.get("r")?.asString]
                         if (room != null) {
                             val have = wire.getAsJsonArray("ids")?.map { it.asString }?.toSet().orEmpty()
-                            room.frames.values.toList().asReversed().filter { it.id !in have }.take(400).forEach { frame -> sendFrame(peer, room.id, frame) }
+                            val frames = synchronized(room.lock) { room.frames.values.toList() }
+                            frames.asReversed().filter { it.id !in have }.take(400).forEach { frame -> sendFrame(peer, room.id, frame) }
                         }
                     }
                     "m" -> {
@@ -451,9 +516,13 @@ class LanChatClient(
             }
         } catch (_: SocketTimeoutException) {
             // Incomplete peer handshake; close it without poisoning the UI.
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             // Broken/disconnected LAN peers are expected; the UI reflects the remaining peer set.
+            if (onHandshake != null) resolveHandshake(Result.failure(error))
         } finally {
+            if (onHandshake != null && !handshakeResolved) {
+                resolveHandshake(Result.failure(IOException("The remote endpoint closed before completing the chat handshake.")))
+            }
             if (peer != null && peers[peer.id] === peer) peers.remove(peer.id)
             runCatching { socket.close() }
             onChanged()
@@ -477,30 +546,30 @@ class LanChatClient(
     }
 
     private fun syncWith(peer: Peer) {
-        rooms.values.filter { it.id in peer.rooms }.forEach { room ->
+        val sharedRoomIds = synchronized(peer.rooms) { peer.rooms.toSet() }
+        rooms.values.filter { it.id in sharedRoomIds }.forEach { room ->
             runCatching {
-                val ids = room.frames.keys.toList().takeLast(400)
+                val ids = synchronized(room.lock) { room.frames.keys.toList().takeLast(400) }
                 writeLine(peer.output, wire("have", "r" to room.id, "ids" to ids))
             }
         }
     }
 
-    private fun post(room: Room, message: ChatMessage) {
+    private fun post(room: Room, message: ChatMessage): Int {
         val id = randomHex(8)
         val frame = seal(room, message, id)
-        addFrame(room, frame, persist = true)
-        broadcast(room.id, frame, null)
+        if (addFrame(room, frame, persist = true) == null) return 0
+        return broadcast(room.id, frame, null)
     }
 
-    private fun broadcast(roomId: String, frame: ChatFrame, except: Peer?) {
-        peers.values.filter { it !== except && roomId in it.rooms }.forEach { sendFrame(it, roomId, frame) }
-    }
+    private fun broadcast(roomId: String, frame: ChatFrame, except: Peer?): Int =
+        peers.values.filter { it !== except && synchronized(it.rooms) { roomId in it.rooms } }
+            .count { sendFrame(it, roomId, frame) }
 
-    private fun sendFrame(peer: Peer, roomId: String, frame: ChatFrame) {
-        runCatching {
+    private fun sendFrame(peer: Peer, roomId: String, frame: ChatFrame): Boolean = runCatching {
             writeLine(peer.output, wire("m", "r" to roomId, "i" to frame.id, "ts" to frame.timestamp, "c" to frame.content))
-        }
-    }
+            true
+        }.getOrDefault(false)
 
     private fun seal(room: Room, message: ChatMessage, id: String): ChatFrame {
         val plain = gson.toJsonTree(message).asJsonObject.apply { remove("id") }.toString().toByteArray(StandardCharsets.UTF_8)
@@ -524,9 +593,9 @@ class LanChatClient(
         message.copy(id = frame.id)
     }.getOrNull()
 
-    private fun addFrame(room: Room, frame: ChatFrame, persist: Boolean): ChatMessage? {
-        if (frame.id.isBlank() || room.frames.containsKey(frame.id)) return null
-        val message = open(room, frame) ?: return null
+    private fun addFrame(room: Room, frame: ChatFrame, persist: Boolean): ChatMessage? = synchronized(room.lock) {
+        if (frame.id.isBlank() || room.frames.containsKey(frame.id)) return@synchronized null
+        val message = open(room, frame) ?: return@synchronized null
         room.frames[frame.id] = frame
         room.messages.add(message)
         room.messages.sortBy { it.timestamp }
@@ -537,7 +606,7 @@ class LanChatClient(
         } else if (persist) {
             room.historyFile.appendText(gson.toJson(frame) + "\n", StandardCharsets.UTF_8)
         }
-        return message
+        message
     }
 
     private fun loadHistory(room: Room) {

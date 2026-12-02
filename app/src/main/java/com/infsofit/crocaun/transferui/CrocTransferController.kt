@@ -431,6 +431,13 @@ internal class CrocTransferController(context: Context) : Closeable {
         }
     }
 
+    fun discardOne(item: TransferItem) {
+        worker.execute {
+            item.file.delete()
+            deleteIfEmpty(item.stagingDirectory)
+        }
+    }
+
     private fun copyDocumentsToPrivateStaging(uris: List<Uri>): List<TransferItem> {
         if (uris.isEmpty()) throw IOException("No files were selected.")
         val sources = uris.map { uri ->
