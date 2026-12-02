@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,7 @@ import com.infsofit.crocaun.chat.LanChatPeer
 import com.infsofit.crocaun.transferui.TransferLogStore
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: Int) {
@@ -63,6 +65,16 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
     var discoveryStatus by remember(client) { mutableStateOf<String?>(null) }
     var discoveredPeers by remember(client) { mutableStateOf<List<LanChatPeer>>(emptyList()) }
     var discoveryOperation by remember(client) { mutableStateOf<ChatDiscoveryOperation?>(null) }
+    val discoveryGeneration = remember(client) { AtomicLong(0L) }
+    DisposableEffect(client, discoveryOperation) {
+        val activeOperation = discoveryOperation
+        onDispose {
+            if (activeOperation != null) {
+                discoveryGeneration.incrementAndGet()
+                activeOperation.cancel()
+            }
+        }
+    }
     var draft by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var pendingDownload by remember { mutableStateOf<ChatFile?>(null) }
@@ -92,11 +104,14 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
     }
     val selected = selectedRoomId?.let { id -> rooms.firstOrNull { it.first == id } }
     fun startChatDiscovery() {
+        val generation = discoveryGeneration.incrementAndGet()
         discoveredPeers = emptyList()
         discoveryStatus = "Searching this LAN using UDP 29015…"
         discoveryBusy = true
-        discoveryOperation = client.discoverChatPeers { result ->
+        discoveryOperation?.cancel()
+        val operation = client.discoverChatPeers { result ->
             mainHandler.post {
+                if (discoveryGeneration.get() != generation) return@post
                 discoveryBusy = false
                 discoveryOperation = null
                 result.onSuccess { peers ->
@@ -107,6 +122,7 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
                 }
             }
         }
+        discoveryOperation = operation
     }
 
     val messages = remember(revision, selectedRoomId) { selectedRoomId?.let(client::messages).orEmpty() }
@@ -139,7 +155,9 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { showInternetChat = false }) { Text("LAN chat · selected") }
             OutlinedButton(onClick = {
+                discoveryGeneration.incrementAndGet()
                 discoveryOperation?.cancel()
+                discoveryOperation = null
                 discoveryBusy = false
                 showInternetChat = true
             }) { Text("Internet chat") }
@@ -171,6 +189,7 @@ internal fun ChatScreen(client: LanChatClient, startupError: String?, revision: 
             }
             if (discoveryBusy) {
                 OutlinedButton(onClick = {
+                    discoveryGeneration.incrementAndGet()
                     discoveryOperation?.cancel()
                     discoveryOperation = null
                     discoveryBusy = false
